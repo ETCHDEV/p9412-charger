@@ -1,0 +1,36 @@
+diff --git a/arch/arm64/boot/dts/exynos/google/gs301-pinctrl.dtsi b/arch/arm64/boot/dts/exynos/google/gs301-pinctrl.dtsi
+index 0a55feb31..b79abc98f 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs301-pinctrl.dtsi
++++ b/arch/arm64/boot/dts/exynos/google/gs301-pinctrl.dtsi
+@@ -1344,6 +1344,7 @@ hsi1_sleep_hold: hsi1-sleep-hold-pins {
+ 		samsung,pins = "gph0-0", "gph0-1",	/* modem PCIe PERST, CLKREQ */
+ 			       "gph1-0",		/* USB */
+ 			       "gph1-3", "gph1-6",	/* NFC */
++			       "gph1-4",		/* wireless charging */
+ 			       "gph1-5",		/* eSE reset */
+ 			       "gph2-0", "gph2-3",	/* haptics */
+ 			       "gph2-1";		/* audio */
+diff --git a/arch/arm64/boot/dts/exynos/google/gs301-shiba.dts b/arch/arm64/boot/dts/exynos/google/gs301-shiba.dts
+index eb22fd6e0..32930e0b8 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs301-shiba.dts
++++ b/arch/arm64/boot/dts/exynos/google/gs301-shiba.dts
+@@ -13,6 +13,7 @@
+ #include "gs301-shusky-s5300.dtsi"
+ #include "gs301-shusky-cs35l41.dtsi"
+ #include "gs301-shusky-cs40l26.dtsi"
++#include "gs301-shusky-p9412.dtsi"
+ #include "gs301-shusky-thermal.dtsi"
+ 
+ / {
+@@ -755,3 +756,11 @@ fp_reset: fp-reset-pins {
+ 		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+ 	};
+ };
++
++&wireless_charger {
++	idt,fod-bpp = /bits/ 8 <0xb7 0x25 0x80 0x43 0x8d 0x1a 0x95 0x04
++				0x94 0x00 0x99 0xf0 0x00 0x00 0x01 0x48>;
++	idt,fod-epp = /bits/ 8 <0xac 0x51 0x85 0x7a 0x83 0x5b 0x86 0x4a
++				0x84 0x53 0x8c 0x1d 0x00 0x00 0x01 0x48>;
++	idt,q-factor = /bits/ 8 <41>;
++};
