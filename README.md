@@ -36,3 +36,5 @@ The driver was made for Linux 7.4 with the Tensor G3 support of [Trijal08/kernel
 
 ## License
 GPL-2.0-only. The binding is GPL-2.0-only OR BSD-2-Clause.
+
+Made with AI assistance (Claude Opus 5.6) and tested on a Pixel 8.
