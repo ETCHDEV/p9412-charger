@@ -10,9 +10,6 @@ Driver for the Renesas (IDT) P9412 wireless power receiver, as in the Google Pix
 - A short lift does not cost any speed. A pad that cannot even give the first step is left alone for a minute
 - Less current from 65 °C chip temperature, a stop at 80 °C, at more than 14 V and after repeated over-current
 - Loads the values that a pad needs to detect metal (FOD) from the device tree. Without them it allows at most 500 mA
-- USB always wins over the pad
-
-A stand made for phones with magnets needs care: without them each placement is different. On the test stand 1 A, 800 mA, 600 mA or almost nothing was possible, depending on how the phone sat.
 
 Not included: fast wireless charging, charging other devices, and anything that writes the memory of the chip.
 
@@ -25,7 +22,7 @@ Not included: fast wireless charging, charging other devices, and anything that 
 | `gs301-shusky-p9412.dtsi` | the pins of the Pixel 8 and 8 Pro |
 | `patches/` | support for the wireless input in the MAX77759 charger with its fixes, and what else has to change in the kernel |
 
-**The FOD values are different for each phone model.** The ones in the patches are only for the Pixel 8. Never copy them to another phone, not even to the Pixel 8 Pro.
+**The FOD values are different for each phone model.** Never copy them to another phone, not even to the Pixel 8 Pro.
 
 The driver was made for Linux 7.4 with the Tensor G3 support of [Trijal08/kernel-mainline](https://github.com/Trijal08/kernel-mainline).
 
