@@ -1,6 +1,6 @@
 # P9412 wireless charging driver for Linux
 
-Driver for the Renesas (IDT) P9412 wireless power receiver, as in the Google Pixel 8 and Pixel 8 Pro. The Pixel 7 Pro has the same chip.
+Driver for the Renesas (IDT) P9412 wireless power receiver. It goes by the chip and not by the phone: everything that differs between phones is in the device tree. The Google Pixel 8, Pixel 8 Pro and Pixel 7 Pro have this chip.
 
 **It works on a Pixel 8.** Tested on one phone with one Qi pad: up to 10 W, about 1.9 A into the battery, for more than 5 minutes without a fault, and with many lifts. The Pixel 8 Pro and the Pixel 7 Pro were not tested. It charges a battery, so watch a new phone or pad for a while.
 
@@ -19,10 +19,20 @@ Not included: fast wireless charging, charging other devices, and anything that 
 | `p9412_charger.c` | the driver, for `drivers/power/supply` |
 | `p9412_charger_test.c` | KUnit tests |
 | `idt,p9412.yaml` | device tree binding |
-| `gs301-shusky-p9412.dtsi` | the pins of the Pixel 8 and 8 Pro |
+| `fod-from-android.py` | takes the FOD values of your phone from its own Android |
+| `gs301-shusky-p9412.dtsi` | the pins of the Pixel 8 and 8 Pro, as an example |
 | `patches/` | support for the wireless input in the MAX77759 charger with its fixes, and what else has to change in the kernel |
 
-**The FOD values are different for each phone model.** Never copy them to another phone, not even to the Pixel 8 Pro.
+## Another phone with this chip
+1. **Pins:** write a node like the one in `gs301-shusky-p9412.dtsi` with the bus, the interrupt and the GPIOs of your phone. `idt,p9412.yaml` explains each property
+2. **FOD values:** they are different for each model, because they depend on the coil and the housing. Take them from the phone's own Android, from the image of its `dtbo` partition or of the same file in the factory image:
+   ```sh
+   python3 fod-from-android.py dtbo.img
+   ```
+   This works for phones whose Android uses Google's `p9221` driver. Never copy the values of another model. Without values the driver allows at most 500 mA
+3. **Charger:** the driver only offers a power supply. What takes the current from it needs support for that, like `patches/0001-max77759-wireless-input.patch` for the MAX77759
+
+Only the Pixel 8 was tested. Stay next to another phone while you try it, and feel whether it gets hot.
 
 The driver was made for Linux 7.4 with the Tensor G3 support of [Trijal08/kernel-mainline](https://github.com/Trijal08/kernel-mainline).
 
