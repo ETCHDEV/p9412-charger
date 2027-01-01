@@ -1,9 +1,15 @@
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
-index 9c33088cb..f6468727a 100644
+index 9c33088cb..462a38958 100644
 --- a/drivers/power/supply/Kconfig
 +++ b/drivers/power/supply/Kconfig
-@@ -667,6 +667,18 @@ config CHARGER_MAX77759
+@@ -665,8 +665,25 @@ config CHARGER_MAX77759
+ 	  charger is a function of the MAX77759 PMIC. This is a dual input
+ 	  switch-mode charger. This driver supports buck and OTG boost modes.
  
++	  A battery with temperature limits in the device tree is only charged
++	  while the driver of its fuel gauge tells the temperature, so enable
++	  that one as well.
++
  	  If built as a module, it will be called max77759_charger.
  
 +config CHARGER_MAX77759_KUNIT_TEST
@@ -12,16 +18,17 @@ index 9c33088cb..f6468727a 100644
 +	depends on KUNIT=y || KUNIT=CHARGER_MAX77759
 +	default KUNIT_ALL_TESTS
 +	help
-+	  Test the choice between the USB and the wireless input, and the steps
-+	  of the current limit of the wireless one. The tests run at boot, or
-+	  when the module is loaded, and do not touch the hardware.
++	  Test the limits from the battery node and of the temperature, the
++	  choice between the USB and the wireless input, and the steps of the
++	  current limit of the wireless one. The tests run at boot, or when the
++	  module is loaded, and do not touch the hardware.
 +
 +	  If unsure, say N.
 +
  config CHARGER_MAX77779
  	tristate "Maxim MAX77779 charger OTG regulator driver"
  	depends on MFD_MAX77779 && REGULATOR
-@@ -1230,6 +1242,31 @@ config FUEL_GAUGE_MM8013
+@@ -1230,6 +1247,31 @@ config FUEL_GAUGE_MM8013
  	  the state of charge, temperature, cycle count, actual and design
  	  capacity, etc.
  

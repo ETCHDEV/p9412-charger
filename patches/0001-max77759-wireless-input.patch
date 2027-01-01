@@ -17,7 +17,7 @@ index 42e4a84d5..05136feac 100644
    - compatible
    - interrupts
 diff --git a/drivers/power/supply/max77759_charger.c b/drivers/power/supply/max77759_charger.c
-index 272717176..a6ecf1a4c 100644
+index d3fdbf1e7..900b8761e 100644
 --- a/drivers/power/supply/max77759_charger.c
 +++ b/drivers/power/supply/max77759_charger.c
 @@ -18,6 +18,7 @@
@@ -28,18 +28,23 @@ index 272717176..a6ecf1a4c 100644
  #include <linux/regmap.h>
  #include <linux/regulator/driver.h>
  #include <linux/string_choices.h>
-@@ -37,6 +38,10 @@
- #define SLEEP_COLD_DC				100
- #define SLEEP_WARM_DC				130
+@@ -33,9 +34,12 @@
+ #define TEMP_WORK_MS				10000
+ #define TEMP_HYST_DC				20	/* 2 degrees Celsius */
  
+-/* How far from the ends of the operating range a sleep has to start to charge */
+-#define SLEEP_COLD_DC				100
+-#define SLEEP_WARM_DC				130
++/* So many degrees inside the operating range a sleep has to start to charge */
++#define SLEEP_COLD				10
++#define SLEEP_WARM				13
++
 +/* On a pad during a sleep, when nobody checks the receiver either */
 +#define WCIN_SLEEP_UA				250000
-+#define WLC_RETRY_MS				1000
-+
+ 
  #define MAX_TIMER_RESTARTS			3
  
- #define MAX_NUM_RETRIES				3
-@@ -83,11 +88,17 @@ static const struct linear_range chgin_ilim_ranges[] = {
+@@ -83,11 +87,17 @@ static const struct linear_range chgin_ilim_ranges[] = {
  	LINEAR_RANGE(100000, 0x3, 0x7F, 25000),
  };
  
@@ -57,7 +62,7 @@ index 272717176..a6ecf1a4c 100644
  	struct notifier_block nb;
  	struct power_supply *tcpm_psy;
  	struct delayed_work psy_work;
-@@ -100,15 +111,20 @@ struct max77759_charger {
+@@ -100,16 +110,22 @@ struct max77759_charger {
  	struct mutex temp_lock; /* protects the limits and what follows */
  	u32 cc_ua;
  	u32 limit_ua; /* from userspace, can only lower cc_ua */
@@ -72,15 +77,17 @@ index 272717176..a6ecf1a4c 100644
 +	bool wcin_valid; /* it had power when wlc_work ran last */
 +	bool wcin_slept; /* it was lowered for a system sleep */
  	bool temp_stop;
++	bool temp_slow; /* outside of the alert range */
  	bool temp_missing;
  	bool needs_temp; /* the battery has temperature limits */
  	bool asleep; /* nobody checks the temperature */
+ 	bool changed_asleep; /* to be told after the sleep */
 -	u32 timer_restarts; /* with this cable */
 +	u32 timer_restarts; /* with this cable or pad */
  };
  
  static inline int unlock_prot_regs(struct max77759_charger *chg, bool unlock)
-@@ -120,22 +136,26 @@ static inline int unlock_prot_regs(struct max77759_charger *chg, bool unlock)
+@@ -121,22 +137,26 @@ static inline int unlock_prot_regs(struct max77759_charger *chg, bool unlock)
  
  static int charger_input_valid(struct max77759_charger *chg)
  {
@@ -111,7 +118,7 @@ index 272717176..a6ecf1a4c 100644
  	ret = charger_input_valid(chg);
  	if (ret <= 0)
  		return ret;
-@@ -146,7 +166,7 @@ static int get_online(struct max77759_charger *chg)
+@@ -147,7 +167,7 @@ static int get_online(struct max77759_charger *chg)
  
  	guard(mutex)(&chg->lock);
  
@@ -120,7 +127,7 @@ index 272717176..a6ecf1a4c 100644
  		(chg->mode == MAX77759_CHGR_MODE_CHG_BUCK_ON ||
  		 chg->mode == MAX77759_CHGR_MODE_BUCK_ON);
  }
-@@ -225,7 +245,12 @@ static int get_chg_health(struct max77759_charger *chg)
+@@ -226,7 +246,12 @@ static int get_chg_health(struct max77759_charger *chg)
  	if (ret)
  		return ret;
  
@@ -134,7 +141,54 @@ index 272717176..a6ecf1a4c 100644
  	case MAX77759_CHGR_CHGIN_DTLS_VBUS_UNDERVOLTAGE:
  	case MAX77759_CHGR_CHGIN_DTLS_VBUS_MARGINAL_VOLTAGE:
  		return POWER_SUPPLY_HEALTH_UNDERVOLTAGE;
-@@ -362,11 +387,46 @@ static int set_float_voltage_limit(struct max77759_charger *chg, u32 fv_mv)
+@@ -310,16 +335,10 @@ static int get_fast_charge_current(struct max77759_charger *chg)
+ static int set_fast_charge_current_limit(struct max77759_charger *chg,
+ 					 u32 cc_max_ua)
+ {
+-	const struct linear_range *last =
+-		&chgcc_limit_ranges[ARRAY_SIZE(chgcc_limit_ranges) - 1];
+ 	bool found;
+ 	u32 regval;
+ 	int ret;
+ 
+-	/* This is an error code more likely than a current */
+-	if (cc_max_ua > linear_range_get_max_value(last))
+-		return -EINVAL;
+-
+ 	ret = linear_range_get_selector_low_array(chgcc_limit_ranges,
+ 						  ARRAY_SIZE(chgcc_limit_ranges),
+ 						  cc_max_ua, &regval, &found);
+@@ -347,27 +366,70 @@ static int get_float_voltage(struct max77759_charger *chg)
+ 	return ret ? ret : val;
+ }
+ 
++/* Also the next lower step. found is false between two ranges, which is fine. */
++static int float_voltage_selector(u32 fv_mv, u32 *sel)
++{
++	bool found;
++
++	return linear_range_get_selector_low_array(chg_cv_prm_ranges,
++						   ARRAY_SIZE(chg_cv_prm_ranges),
++						   fv_mv, sel, &found);
++}
++
+ static int set_float_voltage_limit(struct max77759_charger *chg, u32 fv_mv)
+ {
+ 	u32 regval;
+-	bool found;
++	int ret;
+ 
+-	linear_range_get_selector_high_array(chg_cv_prm_ranges,
+-					     ARRAY_SIZE(chg_cv_prm_ranges),
+-					     fv_mv, &regval, &found);
+-	if (!found)
+-		return -EINVAL;
++	ret = float_voltage_selector(fv_mv, &regval);
++	if (ret)
++		return ret;
+ 
+ 	return regmap_update_bits(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_04,
+ 				  MAX77759_CHGR_REG_CHG_CNFG_04_CHG_CV_PRM,
  				  regval);
  }
  
@@ -181,7 +235,7 @@ index 272717176..a6ecf1a4c 100644
  	ret = regmap_read(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_09, &regval);
  	if (ret)
  		return ret;
-@@ -385,6 +445,9 @@ static int set_input_current_limit(struct max77759_charger *chg, int ilim_ua)
+@@ -386,6 +448,9 @@ static int set_input_current_limit(struct max77759_charger *chg, int ilim_ua)
  {
  	u32 regval;
  
@@ -191,7 +245,7 @@ index 272717176..a6ecf1a4c 100644
  	if (ilim_ua < 0)
  		return -EINVAL;
  
-@@ -478,7 +541,8 @@ static int update_input_limit(struct max77759_charger *chg, int input_ua, int li
+@@ -479,7 +544,8 @@ static int update_input_limit(struct max77759_charger *chg, int input_ua, int li
  
  /*
   * Both can only lower the current. Below the first step the battery is not
@@ -201,7 +255,7 @@ index 272717176..a6ecf1a4c 100644
   */
  static int max77759_charger_set_property(struct power_supply *psy,
  					 enum power_supply_property psp,
-@@ -548,18 +612,268 @@ static int charger_set_mode(struct max77759_charger *chg,
+@@ -549,18 +615,272 @@ static int charger_set_mode(struct max77759_charger *chg,
  	return 0;
  }
  
@@ -254,7 +308,11 @@ index 272717176..a6ecf1a4c 100644
 +/*
 + * Turn the wireless receiver on or off, and return the current that it allows,
 + * 0 without a pad. Its driver may not be there yet or not any more, so look for
-+ * it every time. With restart, it has to start from the lowest current again.
++ * it every time.
++ *
++ * With restart, write CURRENT_MAX. For a receiver that means: start again from the
++ * lowest step, and raise it from there as with a new pad. It is not a limit that
++ * stays.
 + */
 +static int update_receiver(struct max77759_charger *chg, bool on, bool restart)
 +{
@@ -351,7 +409,7 @@ index 272717176..a6ecf1a4c 100644
 +}
 +
 +/*
-+ * The phone was lifted if the input had power and has none now. The receiver
++ * The device was lifted if the input had power and has none now. The receiver
 + * notices that later, and the next pad must not get the full load at once. Right
 + * after the start it is normal, as the output of the receiver may not be on yet.
 + */
@@ -395,9 +453,9 @@ index 272717176..a6ecf1a4c 100644
 +		dev_err_ratelimited(chg->dev,
 +				    "Failed to update the wireless input: %d\n", ret);
 +		stop_wireless(chg);
-+		/* The receiver only reports changes. Do not delay a newer one. */
++		/* The receiver only reports changes, and a failed stop has to be repeated */
 +		queue_delayed_work(system_freezable_wq, &chg->wlc_work,
-+				   msecs_to_jiffies(WLC_RETRY_MS));
++				   msecs_to_jiffies(TEMP_WORK_MS));
 +	}
 +}
 +
@@ -429,7 +487,8 @@ index 272717176..a6ecf1a4c 100644
  {
  	struct max77759_charger *chg = rdev_get_drvdata(rdev);
 +	int ret;
-+
+ 
+-	return charger_set_mode(chg, MAX77759_CHGR_MODE_OTG_BOOST_ON);
 +	if (!chg->receiver)
 +		return charger_set_mode(chg, MAX77759_CHGR_MODE_OTG_BOOST_ON);
 +
@@ -446,8 +505,7 @@ index 272717176..a6ecf1a4c 100644
 +		chg->otg = false;
 +		queue_wlc_work(chg);
 +	}
- 
--	return charger_set_mode(chg, MAX77759_CHGR_MODE_OTG_BOOST_ON);
++
 +	return ret;
  }
  
@@ -455,13 +513,13 @@ index 272717176..a6ecf1a4c 100644
  {
  	struct max77759_charger *chg = rdev_get_drvdata(rdev);
 +	int ret;
- 
--	return charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
++
 +	if (!chg->receiver)
 +		return charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
 +
 +	guard(mutex)(&chg->temp_lock);
-+
+ 
+-	return charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
 +	ret = charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
 +	if (!ret) {
 +		chg->otg = false;
@@ -472,7 +530,7 @@ index 272717176..a6ecf1a4c 100644
  }
  
  static int chgin_otg_status(struct regulator_dev *rdev)
-@@ -605,6 +919,28 @@ static irqreturn_t bat_oilo_irq_handler(int irq, void *data)
+@@ -614,6 +934,28 @@ static irqreturn_t bat_oilo_irq_handler(int irq, void *data)
  	return irq_handler(irq, data);
  }
  
@@ -501,7 +559,47 @@ index 272717176..a6ecf1a4c 100644
  static int max77759_init_irqhandler(struct max77759_charger *chg)
  {
  	struct device *dev = chg->dev;
-@@ -680,9 +1016,11 @@ static int max77759_charger_init(struct max77759_charger *chg)
+@@ -651,6 +993,14 @@ static int max77759_init_irqhandler(struct max77759_charger *chg)
+ 	return 0;
+ }
+ 
++/* From the battery node if it is there, but not more than the chip can do */
++static u32 battery_limit(int limit, const struct linear_range *ranges, int num,
++			 u32 default_limit)
++{
++	return limit > 0 ? umin(limit, linear_range_get_max_value(&ranges[num - 1])) :
++			   default_limit;
++}
++
+ static int max77759_charger_init(struct max77759_charger *chg)
+ {
+ 	struct power_supply_battery_info *info;
+@@ -670,14 +1020,21 @@ static int max77759_charger_init(struct max77759_charger *chg)
+ 		fv = CHG_FV_DEFAULT_MV;
+ 		fast_chg_curr = CHG_CC_DEFAULT_UA;
+ 	} else {
+-		fv = info->constant_charge_voltage_max_uv / 1000;
+-		fast_chg_curr = info->constant_charge_current_max_ua;
++		fv = battery_limit(info->constant_charge_voltage_max_uv / 1000,
++				   chg_cv_prm_ranges, ARRAY_SIZE(chg_cv_prm_ranges),
++				   CHG_FV_DEFAULT_MV);
++		fast_chg_curr = battery_limit(info->constant_charge_current_max_ua,
++					      chgcc_limit_ranges,
++					      ARRAY_SIZE(chgcc_limit_ranges),
++					      CHG_CC_DEFAULT_UA);
+ 	}
+ 
+ 	WRITE_ONCE(chg->cc_ua, fast_chg_curr);
+ 	chg->fv_mv = fv;
+ 
+-	ret = set_fast_charge_current_limit(chg, fast_chg_curr);
++	/* A battery that takes less than the first step is not charged later on */
++	ret = set_fast_charge_current_limit(chg, umax(fast_chg_curr,
++						      chgcc_limit_ranges[0].min));
+ 	if (ret)
+ 		return ret;
+ 
+@@ -689,9 +1046,11 @@ static int max77759_charger_init(struct max77759_charger *chg)
  	if (ret)
  		return ret;
  
@@ -515,17 +613,74 @@ index 272717176..a6ecf1a4c 100644
  	if (ret)
  		goto relock;
  
-@@ -864,12 +1202,38 @@ static int update_temp_limits(struct max77759_charger *chg)
+@@ -784,6 +1143,18 @@ static bool timer_needs_restart(struct max77759_charger *chg)
+ 	return true;
+ }
+ 
++/*
++ * The limits are in degrees Celsius, but temp is in tenths. Once outside, it has
++ * to come back a bit further. 64 bits, as a limit that is not set is INT_MIN or
++ * INT_MAX.
++ */
++static bool temp_outside(int temp, int min, int max, bool was_outside)
++{
++	int hyst = was_outside ? TEMP_HYST_DC : 0;
++
++	return temp < min * 10LL + hyst || temp >= max * 10LL - hyst;
++}
++
+ /*
+  * The charger does not know the temperature of the battery, but its fuel gauge
+  * does. Charge slower outside of the alert range, to a lower voltage if it is
+@@ -797,8 +1168,7 @@ static int update_temp_limits(struct max77759_charger *chg)
+ 	const struct power_supply_battery_info *info;
+ 	struct power_supply *battery = NULL;
+ 	union power_supply_propval temp;
+-	int hyst, ret = -ENODEV;
+-	s64 temp_min, temp_max;
++	int cold, warm, ret = -ENODEV;
+ 	u32 cc_ua, fv_mv;
+ 	bool stop;
+ 
+@@ -814,20 +1184,17 @@ static int update_temp_limits(struct max77759_charger *chg)
+ 		ret = power_supply_get_property(battery, POWER_SUPPLY_PROP_TEMP,
+ 						&temp);
+ 		if (!ret) {
+-			/* 64 bits, as a limit that is not set is INT_MIN or INT_MAX */
+-			hyst = chg->temp_stop ? TEMP_HYST_DC : 0;
+-			temp_min = info->temp_min * 10LL + hyst;
+-			temp_max = info->temp_max * 10LL - hyst;
+-			if (chg->asleep) {
+-				temp_min += SLEEP_COLD_DC;
+-				temp_max -= SLEEP_WARM_DC;
+-			}
+-			chg->temp_stop = temp.intval < temp_min || temp.intval >= temp_max;
+-			if (temp.intval >= info->temp_alert_max * 10LL)
+-				fv_mv = min(fv_mv, CHG_FV_WARM_MV);
+-			if (temp.intval < info->temp_alert_min * 10LL ||
+-			    temp.intval >= info->temp_alert_max * 10LL)
++			cold = chg->asleep ? SLEEP_COLD : 0;
++			warm = chg->asleep ? SLEEP_WARM : 0;
++			chg->temp_stop = temp_outside(temp.intval, info->temp_min + cold,
++						      info->temp_max - warm, chg->temp_stop);
++			chg->temp_slow = temp_outside(temp.intval, info->temp_alert_min,
++						      info->temp_alert_max, chg->temp_slow);
++			if (chg->temp_slow) {
+ 				cc_ua = min(cc_ua, CHG_CC_SLOW_UA);
++				if (temp.intval >= info->temp_alert_max * 10LL - TEMP_HYST_DC)
++					fv_mv = min(fv_mv, CHG_FV_WARM_MV);
++			}
+ 		}
+ 		put_device(&battery->dev);
+ 	}
+@@ -873,12 +1240,39 @@ static int update_temp_limits(struct max77759_charger *chg)
  	return charger_set_mode(chg, MAX77759_CHGR_MODE_CHG_BUCK_ON);
  }
  
 -static void set_online(struct max77759_charger *chg, bool online)
 +static int stop_wireless_for_usb(struct max77759_charger *chg)
- {
- 	guard(mutex)(&chg->temp_lock);
--	chg->online = online;
--	if (!online)
--		chg->timer_restarts = 0;
++{
++	guard(mutex)(&chg->temp_lock);
 +	chg->usb_online = true;
 +	update_receiver(chg, false, false);
 +	return stop_wireless(chg);
@@ -539,12 +694,16 @@ index 272717176..a6ecf1a4c 100644
 +
 +/* USB is off or in trouble, which does not matter while it is not the input */
 +static void set_usb_offline(struct max77759_charger *chg)
-+{
-+	guard(mutex)(&chg->temp_lock);
+ {
+ 	guard(mutex)(&chg->temp_lock);
+-	chg->online = online;
+-	if (!online)
+-		chg->timer_restarts = 0;
 +	if (chg->wireless)
 +		return;
 +
 +	chg->online = false;
++	chg->input_ua = 0;
 +	chg->timer_restarts = 0;
 +	charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
 +}
@@ -558,7 +717,7 @@ index 272717176..a6ecf1a4c 100644
  }
  
  static void temp_work_item(struct work_struct *work)
-@@ -920,8 +1284,10 @@ static void psy_work_item(struct work_struct *work)
+@@ -929,8 +1323,10 @@ static void psy_work_item(struct work_struct *work)
  	}
  
  	if (online.intval && current_limit.intval) {
@@ -571,7 +730,7 @@ index 272717176..a6ecf1a4c 100644
  		if (ret) {
  			dev_err(chg->dev,
  				"Unable to set current limit, ret=%d\n", ret);
-@@ -929,12 +1295,15 @@ static void psy_work_item(struct work_struct *work)
+@@ -938,12 +1334,11 @@ static void psy_work_item(struct work_struct *work)
  		}
  
  		/* This also turns the charger on, if the battery allows it */
@@ -582,16 +741,12 @@ index 272717176..a6ecf1a4c 100644
 -		update_input_limit(chg, 0, -1);
 -		set_online(chg, false);
 -		charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
-+		scoped_guard(mutex, &chg->temp_lock) {
-+			if (!chg->wireless)
-+				chg->input_ua = 0;
-+		}
 +		set_usb_offline(chg);
 +		release_usb(chg);
  	}
  
  	scoped_guard(mutex, &chg->retry_lock) {
-@@ -948,8 +1317,7 @@ static void psy_work_item(struct work_struct *work)
+@@ -957,8 +1352,7 @@ static void psy_work_item(struct work_struct *work)
  	return;
  
  err:
@@ -601,7 +756,7 @@ index 272717176..a6ecf1a4c 100644
  	scoped_guard(mutex, &chg->retry_lock) {
  		if (chg->psy_work_retry_cnt >= MAX_NUM_RETRIES) {
  			/* The supply is gone for good with -ENODEV */
-@@ -959,6 +1327,7 @@ static void psy_work_item(struct work_struct *work)
+@@ -968,6 +1362,7 @@ static void psy_work_item(struct work_struct *work)
  				return;
  			}
  			dev_err(chg->dev, "chg psy work failed, giving up\n");
@@ -609,7 +764,7 @@ index 272717176..a6ecf1a4c 100644
  			return;
  		}
  
-@@ -1030,6 +1399,9 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
+@@ -1039,6 +1434,9 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
  			schedule_delayed_work(&chg->temp_work, 0);
  	}
  
@@ -619,7 +774,7 @@ index 272717176..a6ecf1a4c 100644
  	if (!is_tcpm_psy(psy))
  		return NOTIFY_OK;
  
-@@ -1045,11 +1417,41 @@ static void stop_unattended(void *data)
+@@ -1054,11 +1452,41 @@ static void stop_unattended(void *data)
  {
  	struct max77759_charger *chg = data;
  
@@ -661,7 +816,7 @@ index 272717176..a6ecf1a4c 100644
  static void max_tcpci_unregister_psy_notifier(void *nb)
  {
  	power_supply_unreg_notifier(nb);
-@@ -1088,6 +1490,10 @@ static int max77759_charger_probe(struct platform_device *pdev)
+@@ -1097,6 +1525,10 @@ static int max77759_charger_probe(struct platform_device *pdev)
  		return dev_err_probe(dev, ret,
  				     "Failed to initialize temp_lock\n");
  
@@ -672,7 +827,7 @@ index 272717176..a6ecf1a4c 100644
  	/* Runs after the works are canceled */
  	ret = devm_add_action_or_reset(dev, stop_unattended, chg);
  	if (ret)
-@@ -1098,6 +1504,10 @@ static int max77759_charger_probe(struct platform_device *pdev)
+@@ -1107,6 +1539,10 @@ static int max77759_charger_probe(struct platform_device *pdev)
  	if (ret)
  		return dev_err_probe(dev, ret, "Failed to initialize temp work\n");
  
@@ -683,7 +838,7 @@ index 272717176..a6ecf1a4c 100644
  	chg->needs_temp = battery_has_temp_limits(chg);
  	chg->limit_ua = INT_MAX;
  	chg->input_limit_ua = INT_MAX;
-@@ -1145,10 +1555,20 @@ static int max77759_charger_probe(struct platform_device *pdev)
+@@ -1154,10 +1590,20 @@ static int max77759_charger_probe(struct platform_device *pdev)
  		return dev_err_probe(dev, ret,
  				     "Failed to add devm action to unregister psy notifier\n");
  
@@ -706,8 +861,8 @@ index 272717176..a6ecf1a4c 100644
  }
  
  static void set_asleep(struct max77759_charger *chg, bool asleep)
-@@ -1157,10 +1577,25 @@ static void set_asleep(struct max77759_charger *chg, bool asleep)
- 	chg->asleep = asleep;
+@@ -1170,10 +1616,25 @@ static void set_asleep(struct max77759_charger *chg, bool asleep)
+ 	}
  }
  
 +/* wlc_work goes back to what the receiver allows, step by step */
@@ -733,7 +888,7 @@ index 272717176..a6ecf1a4c 100644
   */
  static int max77759_charger_suspend(struct device *dev)
  {
-@@ -1170,12 +1605,13 @@ static int max77759_charger_suspend(struct device *dev)
+@@ -1183,12 +1644,13 @@ static int max77759_charger_suspend(struct device *dev)
  	set_asleep(chg, true);
  	cancel_delayed_work_sync(&chg->temp_work);
  
@@ -748,7 +903,7 @@ index 272717176..a6ecf1a4c 100644
  	}
  
  	return ret;
-@@ -1187,9 +1623,25 @@ static int max77759_charger_resume(struct device *dev)
+@@ -1200,9 +1662,25 @@ static int max77759_charger_resume(struct device *dev)
  
  	set_asleep(chg, false);
  	mod_delayed_work(system_percpu_wq, &chg->temp_work, 0);
@@ -774,7 +929,7 @@ index 272717176..a6ecf1a4c 100644
  static DEFINE_SIMPLE_DEV_PM_OPS(max77759_charger_pm_ops,
  				max77759_charger_suspend,
  				max77759_charger_resume);
-@@ -1207,10 +1659,15 @@ static struct platform_driver max77759_charger_driver = {
+@@ -1220,10 +1698,15 @@ static struct platform_driver max77759_charger_driver = {
  		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
  	},
  	.probe = max77759_charger_probe,
@@ -792,12 +947,12 @@ index 272717176..a6ecf1a4c 100644
  MODULE_LICENSE("GPL");
 diff --git a/drivers/power/supply/max77759_charger_test.c b/drivers/power/supply/max77759_charger_test.c
 new file mode 100644
-index 000000000..c29a0944c
+index 000000000..14082f20a
 --- /dev/null
 +++ b/drivers/power/supply/max77759_charger_test.c
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,142 @@
 +// SPDX-License-Identifier: GPL-2.0-only
-+/* KUnit tests of the input choice, included by max77759_charger.c */
++/* KUnit tests of the inputs and the limits, included by max77759_charger.c */
 +
 +#include <kunit/test.h>
 +
@@ -857,11 +1012,78 @@ index 000000000..c29a0944c
 +	}
 +}
 +
++static void max77759_test_battery_limits(struct kunit *test)
++{
++	const struct linear_range *cc = chgcc_limit_ranges, *cv = chg_cv_prm_ranges;
++	int n = ARRAY_SIZE(chgcc_limit_ranges), m = ARRAY_SIZE(chg_cv_prm_ranges);
++
++	KUNIT_EXPECT_EQ(test, battery_limit(1000000, cc, n, CHG_CC_DEFAULT_UA), 1000000);
++	KUNIT_EXPECT_EQ(test, battery_limit(4200, cv, m, CHG_FV_DEFAULT_MV), 4200);
++
++	/* The battery node does not have it */
++	KUNIT_EXPECT_EQ(test, battery_limit(-EINVAL, cc, n, CHG_CC_DEFAULT_UA),
++			CHG_CC_DEFAULT_UA);
++	KUNIT_EXPECT_EQ(test, battery_limit(-EINVAL / 1000, cv, m, CHG_FV_DEFAULT_MV),
++			CHG_FV_DEFAULT_MV);
++
++	/* More than the chip can do */
++	KUNIT_EXPECT_EQ(test, battery_limit(5382000, cc, n, CHG_CC_DEFAULT_UA), 4000190);
++	KUNIT_EXPECT_EQ(test, battery_limit(4550, cv, m, CHG_FV_DEFAULT_MV), 4500);
++}
++
++static void max77759_test_float_voltage(struct kunit *test)
++{
++	static const struct {
++		u32 mv, sel;
++	} tests[] = {
++		{ 3800, 0x38 },
++		{ 3899, 0x38 },
++		{ 3950, 0x39 },		/* 3.9 V, as there is no step up to 4.0 V */
++		{ 4000, 0x0 },
++		{ 4205, 0x14 },		/* 4.20 V, never more than the battery takes */
++		{ 4300, 0x1e },
++		{ 4500, 0x32 },
++	};
++	u32 sel;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(tests); i++) {
++		KUNIT_ASSERT_EQ(test, float_voltage_selector(tests[i].mv, &sel), 0);
++		KUNIT_EXPECT_EQ(test, sel, tests[i].sel);
++	}
++
++	/* Such a battery cannot be charged safely */
++	KUNIT_EXPECT_EQ(test, float_voltage_selector(3799, &sel), -EINVAL);
++}
++
++static void max77759_test_temp_outside(struct kunit *test)
++{
++	KUNIT_EXPECT_FALSE(test, temp_outside(200, 20, 46, false));
++	KUNIT_EXPECT_FALSE(test, temp_outside(459, 20, 46, false));
++	KUNIT_EXPECT_TRUE(test, temp_outside(199, 20, 46, false));
++	KUNIT_EXPECT_TRUE(test, temp_outside(460, 20, 46, false));
++
++	/* Not back right after the limit */
++	KUNIT_EXPECT_TRUE(test, temp_outside(219, 20, 46, true));
++	KUNIT_EXPECT_FALSE(test, temp_outside(220, 20, 46, true));
++	KUNIT_EXPECT_TRUE(test, temp_outside(440, 20, 46, true));
++	KUNIT_EXPECT_FALSE(test, temp_outside(439, 20, 46, true));
++
++	/* Below zero, and without limits */
++	KUNIT_EXPECT_TRUE(test, temp_outside(-101, -10, 46, false));
++	KUNIT_EXPECT_FALSE(test, temp_outside(-100, -10, 46, false));
++	KUNIT_EXPECT_FALSE(test, temp_outside(-400, INT_MIN, INT_MAX, true));
++	KUNIT_EXPECT_FALSE(test, temp_outside(900, INT_MIN, INT_MAX, true));
++}
++
 +static struct kunit_case max77759_charger_test_cases[] = {
 +	KUNIT_CASE(max77759_test_use_wireless),
 +	KUNIT_CASE(max77759_test_wcin_lost),
 +	KUNIT_CASE(max77759_test_usb_wins),
 +	KUNIT_CASE(max77759_test_wcin_limit),
++	KUNIT_CASE(max77759_test_battery_limits),
++	KUNIT_CASE(max77759_test_float_voltage),
++	KUNIT_CASE(max77759_test_temp_outside),
 +	{ }
 +};
 +
@@ -869,6 +1091,7 @@ index 000000000..c29a0944c
 +	.name = "max77759_charger",
 +	.test_cases = max77759_charger_test_cases,
 +};
++
 +kunit_test_suite(max77759_charger_test_suite);
 diff --git a/include/linux/mfd/max77759.h b/include/linux/mfd/max77759.h
 index f2a52a530..d692bfe03 100644

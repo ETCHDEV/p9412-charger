@@ -4,8 +4,7 @@
  * Renesas P9412 receiver on the wireless input of the MAX77759.
  *
  * The values for the foreign object detection depend on the coil and the
- * housing, so they are in the file of each board. The node stays disabled until
- * charging from a pad is tested on the phone.
+ * housing, so they are in the file of each board, which also enables the node.
  */
 
 #include <dt-bindings/gpio/gpio.h>

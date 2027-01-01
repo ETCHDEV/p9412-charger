@@ -11,7 +11,7 @@ index 0a55feb31..b79abc98f 100644
  			       "gph2-0", "gph2-3",	/* haptics */
  			       "gph2-1";		/* audio */
 diff --git a/arch/arm64/boot/dts/exynos/google/gs301-shiba.dts b/arch/arm64/boot/dts/exynos/google/gs301-shiba.dts
-index eb22fd6e0..32930e0b8 100644
+index eb22fd6e0..68dc7324c 100644
 --- a/arch/arm64/boot/dts/exynos/google/gs301-shiba.dts
 +++ b/arch/arm64/boot/dts/exynos/google/gs301-shiba.dts
 @@ -13,6 +13,7 @@
@@ -22,12 +22,39 @@ index eb22fd6e0..32930e0b8 100644
  #include "gs301-shusky-thermal.dtsi"
  
  / {
-@@ -755,3 +756,11 @@ fp_reset: fp-reset-pins {
+@@ -94,7 +95,13 @@ fingerprint {
+ 
+ &battery {
+ 	charge-full-design-microamp-hours = <4485000>;
+-	constant-charge-voltage-max-microvolt = <4480000>;
++	/*
++	 * The cell takes up to 5.38 A and 4.48 V, but only in steps that depend on
++	 * its temperature and voltage. At 4.30 V one limit is enough. The phone
++	 * gets too warm for more current than this.
++	 */
++	constant-charge-current-max-microamp = <2266770>;
++	constant-charge-voltage-max-microvolt = <4300000>;
+ 	operating-range-celsius = <0 55>;
+ 	alert-celsius = <20 46>;
+ };
+@@ -103,6 +110,10 @@ &fuel_gauge {
+ 	maxim,thermistor-conversion = /bits/ 16 <0xed51 0x1eba 0x0014>;
+ };
+ 
++&max77759_pmic {
++	monitored-battery = <&battery>;
++};
++
+ &aoc_sound {
+ 	google,num-mics = <3>;
+ };
+@@ -755,3 +766,12 @@ fp_reset: fp-reset-pins {
  		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
  	};
  };
 +
 +&wireless_charger {
++	status = "okay";
 +	idt,fod-bpp = /bits/ 8 <0xb7 0x25 0x80 0x43 0x8d 0x1a 0x95 0x04
 +				0x94 0x00 0x99 0xf0 0x00 0x00 0x01 0x48>;
 +	idt,fod-epp = /bits/ 8 <0xac 0x51 0x85 0x7a 0x83 0x5b 0x86 0x4a
